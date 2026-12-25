@@ -2,9 +2,10 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { extractEntry } from "./extract.ts";
-import { UUID_RE, claudeDirs, dim } from "./util.ts";
+import { UUID_RE, claudeDirs, dim, piSessionDirs, piSessionIdFromStem } from "./util.ts";
 
 type FileRow = { mtime_ms: number; size: number };
+type Format = "claude" | "pi";
 
 export function runIndex(db: Database, opts: { full?: boolean; quiet?: boolean } = {}) {
   if (opts.full) {
@@ -14,12 +15,18 @@ export function runIndex(db: Database, opts: { full?: boolean; quiet?: boolean }
     db.run("DELETE FROM sessions");
   }
 
-  const projectsDirs = claudeDirs()
-    .map((d) => join(d, "projects"))
-    .filter((d) => existsSync(d));
-  if (projectsDirs.length === 0) {
+  const roots: { dir: string; format: Format }[] = [
+    ...claudeDirs()
+      .map((d) => join(d, "projects"))
+      .filter((d) => existsSync(d))
+      .map((dir) => ({ dir, format: "claude" as const })),
+    ...piSessionDirs()
+      .filter((d) => existsSync(d))
+      .map((dir) => ({ dir, format: "pi" as const })),
+  ];
+  if (roots.length === 0) {
     throw new Error(
-      `No Claude projects directory found (looked in ${claudeDirs().join(", ")})`,
+      `No Claude or pi sessions directory found (looked in ${[...claudeDirs(), ...piSessionDirs()].join(", ")})`,
     );
   }
 
@@ -31,17 +38,17 @@ export function runIndex(db: Database, opts: { full?: boolean; quiet?: boolean }
   let scanned = 0;
   let indexed = 0;
 
-  const projectDirs: { slug: string; dir: string }[] = [];
-  for (const projectsDir of projectsDirs) {
-    for (const slug of readdirSync(projectsDir)) {
-      const dir = join(projectsDir, slug);
+  const projectDirs: { slug: string; dir: string; format: Format }[] = [];
+  for (const root of roots) {
+    for (const slug of readdirSync(root.dir)) {
+      const dir = join(root.dir, slug);
       try {
-        if (statSync(dir).isDirectory()) projectDirs.push({ slug, dir });
+        if (statSync(dir).isDirectory()) projectDirs.push({ slug, dir, format: root.format });
       } catch {}
     }
   }
 
-  for (const { slug, dir } of projectDirs) {
+  for (const { slug, dir, format } of projectDirs) {
     const glob = new Bun.Glob("**/*.jsonl");
     for (const path of glob.scanSync({ cwd: dir, absolute: true })) {
       scanned++;
@@ -54,7 +61,7 @@ export function runIndex(db: Database, opts: { full?: boolean; quiet?: boolean }
       const mtime = Math.floor(st.mtimeMs);
       const prev = getFile.get(path);
       if (prev && prev.mtime_ms === mtime && prev.size === st.size) continue;
-      indexFile(db, path, slug, dir, mtime, st.size);
+      indexFile(db, path, slug, dir, format, mtime, st.size);
       indexed++;
       if (!opts.quiet && indexed % 50 === 0) {
         process.stderr.write(dim(`  indexed ${indexed} files…\n`));
@@ -86,6 +93,7 @@ function indexFile(
   path: string,
   slug: string,
   projectDir: string,
+  format: Format,
   mtime: number,
   size: number,
 ) {
@@ -98,10 +106,11 @@ function indexFile(
   const lines = content.split("\n");
   const stem = basename(path, ".jsonl");
   const inProjectRoot = dirname(path) === projectDir;
-  const isMain = inProjectRoot && UUID_RE.test(stem);
+  const piId = format === "pi" ? piSessionIdFromStem(stem) : null;
+  const isMain = inProjectRoot && (format === "pi" ? piId !== null || UUID_RE.test(stem) : UUID_RE.test(stem));
   // Sidechain agent files live under a directory named after the parent session
   // (directly, or nested e.g. <session>/subagents/agent-*.jsonl)
-  let parentSession = stem;
+  let parentSession = piId ?? stem;
   if (!inProjectRoot) {
     for (let d = dirname(path); d.startsWith(projectDir) && d !== projectDir; d = dirname(d)) {
       const name = basename(d);
@@ -150,6 +159,7 @@ function indexFile(
       if (typeof e.cwd === "string") sess.cwd = e.cwd;
       if (typeof e.gitBranch === "string" && e.gitBranch) sess.branch = e.gitBranch;
       if (typeof e.message?.model === "string") sess.model = e.message.model;
+      if (e.type === "model_change" && typeof e.modelId === "string") sess.model = e.modelId;
       if (typeof e.timestamp === "string") {
         if (!sess.firstTs) sess.firstTs = e.timestamp;
         sess.lastTs = e.timestamp;
@@ -158,6 +168,8 @@ function indexFile(
         sess.title = e.customTitle;
       } else if (e.type === "ai-title" && typeof e.aiTitle === "string" && !sess.title) {
         sess.title = e.aiTitle;
+      } else if (e.type === "session_info" && typeof e.name === "string" && e.name.trim()) {
+        sess.title = e.name.trim();
       }
 
       const side = e.isSidechain || !isMain ? 1 : 0;
@@ -195,7 +207,7 @@ function indexFile(
             first_ts, last_ts, entry_count, file)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
-        stem,
+        parentSession,
         slug,
         sess.cwd,
         sess.branch,

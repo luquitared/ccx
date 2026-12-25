@@ -11,6 +11,7 @@ import {
   green,
   magenta,
   projectLabel,
+  resumeCommand,
   truncate,
   yellow,
 } from "./util.ts";
@@ -51,7 +52,7 @@ export function runShow(db: Database, target: string, opts: ShowOpts) {
       dim(
         `${s.session_id} · ${label}${s.branch ? " · " + s.branch : ""} · ${fmtDate(s.first_ts)} → ${fmtDate(s.last_ts)} · ${s.entry_count} entries${s.model ? " · " + s.model : ""}`,
       ),
-      s.cwd ? dim(`resume: cd ${s.cwd} && claude -r ${s.session_id}`) : "",
+      s.cwd ? dim(`resume: ${resumeCommand(s)}`) : "",
     ]
       .filter(Boolean)
       .join("\n");
