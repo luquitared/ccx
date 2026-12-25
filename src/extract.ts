@@ -1,5 +1,5 @@
 /**
- * Lenient extraction of searchable text from Claude Code JSONL entries.
+ * Lenient extraction of searchable text from Claude Code and pi JSONL entries.
  * One JSONL entry can yield multiple rows (assistant text + thinking + tool calls).
  * Unknown entry types are ignored; parsing never throws.
  */
@@ -50,8 +50,7 @@ const safeJson = (v: unknown, cap: number): string => {
   return s.slice(0, cap);
 };
 
-const toolResultText = (block: any): string => {
-  const c = block?.content;
+const blocksText = (c: any): string => {
   if (typeof c === "string") return c;
   if (Array.isArray(c)) {
     return c
@@ -62,9 +61,18 @@ const toolResultText = (block: any): string => {
   return "";
 };
 
+const toolResultText = (block: any): string => blocksText(block?.content);
+
 export function extractEntry(e: any, file: string, line: number): Extracted[] {
   const out: Extracted[] = [];
   if (!e || typeof e !== "object" || e.isMeta) return out;
+
+  const entryTs =
+    typeof e.timestamp === "string"
+      ? e.timestamp
+      : typeof e.message?.timestamp === "number"
+        ? new Date(e.message.timestamp).toISOString()
+        : null;
 
   const push = (
     kind: Extracted["kind"],
@@ -72,17 +80,20 @@ export function extractEntry(e: any, file: string, line: number): Extracted[] {
     opts: { tool?: string; seq?: number; cap?: number; keyOverride?: string } = {},
   ) => {
     if (!text || !text.trim() || shouldSkip(text)) return;
-    const uuid = typeof e.uuid === "string" ? e.uuid : null;
+    // Claude entries carry a globally unique `uuid` (used to dedup resumed replays across files);
+    // pi entries carry a short per-session `id`, so their dedup key stays scoped to `file:line`.
+    const claudeUuid = typeof e.uuid === "string" ? e.uuid : null;
+    const uuid = claudeUuid ?? (typeof e.id === "string" ? e.id : null);
     const seq = opts.seq ?? 0;
     const key =
       opts.keyOverride ??
-      (uuid ? `${uuid}:${kind}:${seq}` : `${file}:${line}:${kind}:${seq}`);
+      (claudeUuid ? `${claudeUuid}:${kind}:${seq}` : `${file}:${line}:${kind}:${seq}`);
     out.push({
       key,
       uuid,
       kind,
       tool: opts.tool ?? null,
-      ts: typeof e.timestamp === "string" ? e.timestamp : null,
+      ts: entryTs,
       line,
       text: text.slice(0, opts.cap ?? TEXT_CAP),
     });
@@ -146,6 +157,89 @@ export function extractEntry(e: any, file: string, line: number): Extracted[] {
     }
     case "ai-title": {
       push("title", e.aiTitle, { keyOverride: `aititle:${file}` });
+      break;
+    }
+    // pi (https://pi.dev) session entries
+    case "message": {
+      const m = e.message;
+      if (!m || typeof m !== "object") break;
+      switch (m.role) {
+        case "user": {
+          const c = m.content;
+          if (typeof c === "string") {
+            push("user", c);
+          } else if (Array.isArray(c)) {
+            const texts = c
+              .map((b: any) =>
+                typeof b === "string" ? b : b?.type === "text" && typeof b.text === "string" ? b.text : "",
+              )
+              .filter((t: string) => t && !shouldSkip(t));
+            push("user", texts.join("\n"));
+          }
+          break;
+        }
+        case "assistant": {
+          const c = m.content;
+          if (typeof c === "string") {
+            push("assistant", c);
+            break;
+          }
+          if (!Array.isArray(c)) break;
+          let seq = 0;
+          for (const b of c) {
+            if (b?.type === "text") push("assistant", b.text, { seq: seq++ });
+            else if (b?.type === "thinking" && !b.redacted) push("thinking", b.thinking, { seq: seq++ });
+            else if (b?.type === "toolCall") {
+              push("tool_use", `${b.name ?? "?"} ${safeJson(b.arguments, INPUT_CAP)}`, {
+                tool: typeof b.name === "string" ? b.name : undefined,
+                seq: seq++,
+              });
+            }
+          }
+          break;
+        }
+        case "toolResult": {
+          push("tool_result", blocksText(m.content), { cap: RESULT_CAP });
+          break;
+        }
+        case "bashExecution": {
+          const out = [m.output ?? "", m.exitCode ? `Exit code ${m.exitCode}` : ""]
+            .filter(Boolean)
+            .join("\n");
+          const cmd = typeof m.command === "string" ? `$ ${m.command}` : "";
+          push("system", [cmd, out].filter(Boolean).join("\n"), { cap: RESULT_CAP });
+          break;
+        }
+        case "compactionSummary":
+        case "branchSummary": {
+          push("summary", typeof m.summary === "string" ? m.summary : blocksText(m.content));
+          break;
+        }
+        case "custom": {
+          if (m.display !== false) push("system", blocksText(m.content), { cap: RESULT_CAP });
+          break;
+        }
+        default:
+          // Skip "system" (system prompt & tool loadout) and unknown roles
+          break;
+      }
+      break;
+    }
+    case "session_info": {
+      if (typeof e.name === "string") {
+        push("title", e.name.trim());
+      }
+      break;
+    }
+    case "compaction":
+    case "branch_summary": {
+      if (typeof e.summary === "string") push("summary", e.summary);
+      break;
+    }
+    case "custom_message": {
+      if (e.display !== false && e.content !== undefined) {
+        push("system", blocksText(e.content), { cap: RESULT_CAP });
+      }
       break;
     }
     default:

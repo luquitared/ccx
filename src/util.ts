@@ -22,10 +22,50 @@ export function claudeDirs(): string[] {
   });
 }
 
+/**
+ * Every pi coding agent (https://pi.dev) sessions root we can find. Extra roots
+ * can be added with CCX_PI_DIRS (colon-separated).
+ */
+export function piSessionDirs(): string[] {
+  const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+  const candidates = [
+    ...(process.env.CCX_PI_DIRS?.split(":") ?? []),
+    process.env.PI_CODING_AGENT_SESSION_DIR,
+    join(agentDir, "sessions"),
+  ];
+  const seen = new Set<string>();
+  return candidates.filter((d): d is string => {
+    if (!d || seen.has(d)) return false;
+    seen.add(d);
+    return true;
+  });
+}
+
 export const ccxDir = () => process.env.CCX_DIR ?? join(homedir(), ".ccx");
 
 export const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Extract the session UUID from a pi session filename stem (`<timestamp>_<uuid>`), or null. */
+export function piSessionIdFromStem(stem: string): string | null {
+  const i = stem.lastIndexOf("_");
+  if (i === -1) return null;
+  const id = stem.slice(i + 1);
+  return UUID_RE.test(id) ? id : null;
+}
+
+/** Whether a transcript file is a pi session (`<timestamp>_<uuid>.jsonl`). */
+export function isPiSessionFile(file: string): boolean {
+  return piSessionIdFromStem(basename(file, ".jsonl")) !== null;
+}
+
+/** Shell command to resume a Claude Code or pi session. */
+export function resumeCommand(s: { session_id: string; cwd: string | null; file: string }): string {
+  const cd = s.cwd ? `cd ${s.cwd} && ` : "";
+  return isPiSessionFile(s.file)
+    ? `${cd}pi --session ${s.session_id}`
+    : `${cd}claude -r ${s.session_id}`;
+}
 
 const useColor = process.stdout.isTTY && !process.env.NO_COLOR;
 const ansi = (code: string) => (s: string) =>
@@ -75,7 +115,8 @@ export function fmtDate(ts: string | null | undefined): string {
 /** Human-friendly project label: prefer cwd basename, else tail of the slug. */
 export function projectLabel(slug: string, cwd?: string | null): string {
   if (cwd) return basename(cwd);
-  return slug.replace(/^-Users-[^-]+-?/, "") || slug;
+  const clean = slug.replace(/^--|--$/g, "");
+  return clean.replace(/^-?Users-[^-]+-?/, "") || clean || slug;
 }
 
 export function truncate(s: string, n: number): string {

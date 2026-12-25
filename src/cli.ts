@@ -9,7 +9,7 @@ import { runShare, runShared } from "./share.ts";
 import { printBlocks, runShow } from "./show.ts";
 import { bold, dim, parseWhen, printOut, red } from "./util.ts";
 
-const HELP = `${bold("ccx")} — search your Claude Code conversation history
+const HELP = `${bold("ccx")} — search your Claude Code and pi conversation history
 
 ${bold("Usage")}
   ccx index [--full]                 build/update the search index (~/.ccx/index.db)

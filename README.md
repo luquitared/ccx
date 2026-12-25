@@ -1,9 +1,9 @@
 # ccx
 
-Search and explore your Claude Code conversation history from the terminal.
+Search and explore your Claude Code and [pi](https://pi.dev) conversation history from the terminal.
 
-Claude Code stores every session as JSONL under `~/.claude/projects/`, but gives you no way
-to search it. `ccx` indexes every transcript, whatever directory the session ran in, into a
+Claude Code stores every session as JSONL under `~/.claude/projects/` and pi stores sessions under
+`~/.pi/agent/sessions/`, with no built-in way to search them. `ccx` indexes every transcript, whatever directory the session ran in, into a
 local SQLite **FTS5** index covering *everything* in them — user prompts, assistant replies, thinking blocks, tool calls (with inputs),
 tool results, system messages, summaries, and titles — including subagent sidechain files,
 and lets you query it with BM25 ranking in milliseconds.

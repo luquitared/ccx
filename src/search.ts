@@ -77,7 +77,7 @@ export function search(db: Database, query: string, opts: SearchOpts): Hit[] {
     params.push(opts.kind);
   }
   if (opts.tool) {
-    sql += " AND kind = 'tool_use' AND tool = ?";
+    sql += " AND kind = 'tool_use' AND LOWER(tool) = LOWER(?)";
     params.push(opts.tool);
   }
   if (opts.session) {
@@ -183,7 +183,9 @@ export function printResults(
 
 function showCommand(h: Hit): string {
   const stem = basename(h.file, ".jsonl");
-  const isMainFile = stem === h.session_id && !dirname(h.file).endsWith(h.session_id);
+  const isMainFile =
+    (stem === h.session_id || stem.endsWith(`_${h.session_id}`)) &&
+    !dirname(h.file).endsWith(h.session_id);
   const target = isMainFile ? h.session_id.slice(0, 8) : h.file;
   return `ccx show ${target} --line ${h.line}`;
 }

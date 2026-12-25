@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { SessionRow } from "./db.ts";
 import { resolveSession } from "./db.ts";
-import { bold, cyan, dim, fmtDate, oneLine, printOut, projectLabel } from "./util.ts";
+import { bold, cyan, dim, fmtDate, oneLine, printOut, projectLabel, resumeCommand } from "./util.ts";
 
 /** A session as `--json` prints it. `machine` and `user` are set when other machines were asked. */
 export type SessionOut = {
@@ -92,8 +92,7 @@ export function runSessions(
 
 export function runResume(db: Database, prefix: string) {
   const s = resolveSession(db, prefix);
-  const cd = s.cwd ? `cd ${s.cwd} && ` : "";
-  console.log(`${cd}claude -r ${s.session_id}`);
+  console.log(resumeCommand(s));
 }
 
 export function runStats(db: Database) {
